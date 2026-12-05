@@ -33,13 +33,13 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
         help="Increase for high-scoring weekends; decrease for tight games."
     )
 
-# --- LIVE ESPN PUBLIC SCOREBOARD API (ALL LEAGUES) ---
-ESPN_ALL_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
-EXTRA_LEAGUES = [
-    "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard",
+# --- FULL ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
+LEAGUE_ENDPOINTS = [
     "https://espn.com",
     "https://espn.com",
-    "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard",
+    "https://espn.com",
+    "https://espn.com",
+    "https://espn.com",
     "https://espn.com",
     "https://espn.com",
 ]
@@ -48,8 +48,7 @@ EXTRA_LEAGUES = [
 def fetch_espn_data():
     """Fetches live fixtures and W-D-L records from ESPN."""
     espn_matches = {}
-    urls = [ESPN_ALL_URL] + EXTRA_LEAGUES
-    for url in urls:
+    for url in LEAGUE_ENDPOINTS:
         try:
             res = requests.get(url, timeout=10).json()
             for event in res.get("events", []):
@@ -114,36 +113,57 @@ def predict_scorelines(home_name, away_name, home_strength, away_strength, g_fac
 
     return pick, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
 
+def normalize_odds(odds_str):
+    """Converts OCR odds like '250' or '2,50' into valid float 2.50."""
+    val = float(odds_str.replace(",", "."))
+    if val >= 20:  # Missing decimal point on 3-digit odds like 250 -> 2.50
+        val = val / 100.0
+    return round(val, 2)
+
+def clean_team_name(name):
+    """Strips club crest OCR artifacts and fixes common misreads."""
+    name = name.upper().strip()
+    # Remove stray single letters/symbols at start or end caused by club badges
+    name = re.sub(r'^[^A-Z]+', '', name)
+    name = re.sub(r'^[A-Z]\s+', '', name)
+    name = re.sub(r'\s+[A-Z]$', '', name)
+    # Fix known OCR club-crest distortions
+    replacements = {
+        "AVCSPURE": "AUGSBURG",
+        "LLARREAL": "VILLARREAL",
+        "MONCHENGLADI": "MONCHENGLADBACH",
+    }
+    for bad, good in replacements.items():
+        if bad in name:
+            name = good
+    return name.strip()
+
 def preprocess_for_ocr(image):
-    """Upscales image 2x and converts to grayscale so small odds/team names read cleanly."""
     gray = ImageOps.grayscale(image)
     w, h = gray.size
-    upscaled = gray.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
-    return upscaled
+    return gray.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
 
 def extract_matches_from_image(image):
     processed_img = preprocess_for_ocr(image)
-    # --psm 6 assumes a uniform block of text, keeping rows in order
     raw_text = pytesseract.image_to_string(processed_img, config="--psm 6")
 
-    # Strip league titles, country headers, and kickoff timestamps
+    # Strip headers, dates, and club-crest symbols
     noise_patterns = [
         r'Germany\s*BUNDESLIGA\w*', r'Spain\s*LaLiga\s*\d*/?\d*',
         r'Italy\s*Serie\s*A\w*', r'France\s*Ligue\s*1\w*',
         r'England\s*Premier\s*League\w*', r'England\s*Championship\w*',
-        r'\b(BUNDESLIGA|LALIGA|SERIE A|LIGUE 1|PREMIER LEAGUE|CHAMPIONSHIP)\b',
-        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*\d+\s*[A-Za-z]+,?\s*\d{1,2}:\d{2}'
+        r'\b(BUNDESLIGA|LALIGA|SERIE\s*A|LIGUE\s*1|PREMIER\s*LEAGUE|CHAMPIONSHIP)\b',
+        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*\d+\s*[A-Za-z]+,?\s*\d{1,2}:\d{2}',
+        r'[~=@®¢£¥§©™|\\\/]+'
     ]
     cleaned = raw_text
     for npat in noise_patterns:
         cleaned = re.sub(npat, ' ', cleaned, flags=re.IGNORECASE)
 
-    # Normalize commas in decimals (e.g. 0,90 -> 0.90) and flatten newlines
-    cleaned = re.sub(r'(\d),(\d)', r'\1.\2', cleaned)
     cleaned = re.sub(r'\s+', ' ', cleaned)
 
-    # Flexible pattern allowing optional spaces/OCR quirks around brackets and 'vs'
-    pattern = r'([A-Z][A-Z\s\.\'-]{2,32}?)\s*[\(\[]\s*(\d+\.\d+)\s*[\)\]]\s*v[s\.]?\s*([A-Z][A-Z\s\.\'-]{2,32}?)\s*[\(\[]\s*(\d+\.\d+)\s*[\)\]]'
+    # Matches odds WITH or WITHOUT decimal points (e.g. 0.90 or 250)
+    pattern = r'([A-Za-z][A-Za-z\s\.\'-]{2,34}?)\s*[\(\[]\s*(\d+(?:[\.,]\d+)?)\s*[\)\]]\s*v[s\.]?\s*([A-Za-z][A-Za-z\s\.\'-]{2,34}?)\s*[\(\[]\s*(\d+(?:[\.,]\d+)?)\s*[\)\]]'
     matches = re.findall(pattern, cleaned, flags=re.IGNORECASE)
     return matches, raw_text
 
@@ -164,10 +184,10 @@ if uploaded_files:
         all_debug_text.append(f"--- Screenshot {idx} ---\n{raw_txt}")
         for home, h_odds, away, a_odds in matches:
             raw_rows.append({
-                "Home Team": home.strip().upper(),
-                "Home Odds": float(h_odds),
-                "Away Team": away.strip().upper(),
-                "Away Odds": float(a_odds),
+                "Home Team": clean_team_name(home),
+                "Home Odds": normalize_odds(h_odds),
+                "Away Team": clean_team_name(away),
+                "Away Odds": normalize_odds(a_odds),
             })
 
     if raw_rows:
@@ -233,3 +253,4 @@ if uploaded_files:
 
     with st.expander("🔍 Debug: View Raw OCR Text"):
         st.text("\n\n".join(all_debug_text))
+
