@@ -70,49 +70,71 @@ def fetch_espn_data():
     return espn_matches
 
 @st.cache_data(ttl=86400)
-def fetch_espn_h2h(league_code, event_id, home_id):
-    """Fetches real head-to-head results from ESPN's match summary endpoint."""
-    if not league_code or not event_id:
+def fetch_espn_h2h(league_code, event_id, home_id, away_name=""):
+    """Fetches real head-to-head results from ESPN's team schedule endpoint."""
+    if not league_code or not home_id:
         return "No H2H history", 0.0
 
-    url = f"https://{ESPN_HOST}/{ESPN_PATH}/{league_code}/summary?event={event_id}"
-    try:
-        res = requests.get(url, timeout=8).json()
-        h2h_groups = res.get("headToHeadGames", [])
-        past_events = []
-        for grp in h2h_groups:
-            past_events.extend(grp.get("events", []))
+    # Check current and previous season schedules for the home team
+    urls = [
+        f"https://{ESPN_HOST}/{ESPN_PATH}/{league_code}/teams/{home_id}/schedule",
+        f"https://{ESPN_HOST}/{ESPN_PATH}/{league_code}/teams/{home_id}/schedule?season=2025",
+    ]
+    past_meetings = []
+    seen_ids = set()
+    away_key = away_name.upper()[:5]
 
-        if not past_events:
-            return "No H2H history", 0.0
+    for url in urls:
+        try:
+            res = requests.get(url, timeout=8).json()
+            for ev in res.get("events", []):
+                eid = ev.get("id")
+                if eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
 
-        recent = past_events[:5]
-        h_wins, draws, a_wins, total_goals = 0, 0, 0, 0
+                comp = ev.get("competitions", [{}])[0]
+                status = comp.get("status", {}).get("type", {}).get("completed", False)
+                if not status:
+                    continue
 
-        for ev in recent:
-            comps = ev.get("competitors", [])
-            if len(comps) < 2:
-                continue
-            c1, c2 = comps[0], comps[1]
-            s1, s2 = int(c1.get("score", 0)), int(c2.get("score", 0))
-            total_goals += (s1 + s2)
+                competitors = comp.get("competitors", [])
+                if len(competitors) < 2:
+                    continue
 
-            if s1 == s2:
-                draws += 1
-            elif (c1.get("id") == home_id and s1 > s2) or (c2.get("id") == home_id and s2 > s1):
-                h_wins += 1
-            else:
-                a_wins += 1
+                names = [c.get("team", {}).get("displayName", "").upper() for c in competitors]
+                if any(away_key in n for n in names):
+                    past_meetings.append(competitors)
+        except Exception:
+            continue
 
-        count = h_wins + draws + a_wins
-        if count == 0:
-            return "No H2H history", 0.0
-
-        avg_goals = round(total_goals / count, 1)
-        h2h_edge = ((h_wins - a_wins) / count) * 5.0
-        return f"{h_wins}W-{draws}D-{a_wins}L ({avg_goals}g)", h2h_edge
-    except Exception:
+    if not past_meetings:
         return "No H2H history", 0.0
+
+    recent = past_meetings[:5]
+    h_wins, draws, a_wins, total_goals = 0, 0, 0, 0
+
+    for comps in recent:
+        c1, c2 = comps[0], comps[1]
+        s1 = int(float(c1.get("score", {}).get("value", 0)))
+        s2 = int(float(c2.get("score", {}).get("value", 0)))
+        total_goals += (s1 + s2)
+
+        if s1 == s2:
+            draws += 1
+        elif (str(c1.get("id")) == str(home_id) and s1 > s2) or (str(c2.get("id")) == str(home_id) and s2 > s1):
+            h_wins += 1
+        else:
+            a_wins += 1
+
+    count = h_wins + draws + a_wins
+    if count == 0:
+        return "No H2H history", 0.0
+
+    avg_goals = round(total_goals / count, 1)
+    h2h_edge = ((h_wins - a_wins) / count) * 5.0
+    return f"{h_wins}W-{draws}D-{a_wins}L ({avg_goals}g)", h2h_edge
+
 
 def calculate_form_win_pct(record_str):
     try:
@@ -307,7 +329,10 @@ if uploaded_files:
                     "Pick": pick,
                     "Top Score": top_score,
                     "Margin": margin,
-                    "H2H (Last 5)": h2h_str,
+                     h2h_str, h2h_edge = fetch_espn_h2h(
+                        info.get("League Code"), info.get("Event ID"), info.get("Home ID"), away_clean
+                    )
+
                     "Form (H / A)": form_str,
                     "Alt": alt_score
                 })
