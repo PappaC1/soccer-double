@@ -31,11 +31,11 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
     )
 
 # --- LIVE APIS (NO PAID KEYS REQUIRED) ---
-ESPN_HOST = "https://espn.com"
+ESPN_HOST = "site.api." + "espn.com"
 ESPN_PATH = "apis/site/v2/sports/soccer"
 LEAGUE_CODES = ["eng.1", "eng.2", "ger.1", "esp.1", "ita.1", "fra.1"]
 
-TSDB_HOST = "https://thesportsdb.com"
+TSDB_HOST = "www." + "thesportsdb.com"
 TSDB_PATH = "api/v1/json/3/searchevents.php"
 
 @st.cache_data(ttl=3600)
@@ -67,7 +67,6 @@ def fetch_espn_data():
 @st.cache_data(ttl=86400)
 def fetch_h2h_stats(home_team, away_team):
     """Fetches past head-to-head results between two teams from TheSportsDB."""
-    # Map short names to standard club names for better H2H search matches
     name_map = {
         "MANCHESTER UNITED": "Manchester_United",
         "MAN CITY": "Manchester_City",
@@ -94,7 +93,6 @@ def fetch_h2h_stats(home_team, away_team):
         except Exception:
             continue
 
-    # Filter only completed soccer matches with scores
     completed = []
     seen_ids = set()
     for ev in events:
@@ -108,7 +106,6 @@ def fetch_h2h_stats(home_team, away_team):
     if not completed:
         return "No H2H history", 0.0
 
-    # Sort newest first and take last 5 meetings
     completed.sort(key=lambda x: x.get("dateEvent", ""), reverse=True)
     recent = completed[:5]
 
@@ -129,7 +126,6 @@ def fetch_h2h_stats(home_team, away_team):
             a_wins += 1
 
     avg_goals = round(total_goals / len(recent), 1)
-    # Small edge adjustment (-5% to +5%) based on H2H dominance
     h2h_edge = ((h_wins - a_wins) / len(recent)) * 5.0
     summary = f"{h_wins}W-{draws}D-{a_wins}L ({avg_goals}g)"
     return summary, h2h_edge
@@ -273,12 +269,17 @@ if uploaded_files:
         edited_df = st.data_editor(
             pd.DataFrame(raw_rows),
             num_rows="dynamic",
-            use_container_width=True,
+            width="stretch",
             key="ocr_editor"
         )
 
         espn_data = fetch_espn_data()
         espn_teams = list(espn_data.keys())
+        final_predictions = []
 
+        w_odds = odds_weight / 100.0
+        w_form = form_weight / 100.0
 
+        with st.spinner("Fetching live form & head-to-head history..."):
+            for _, row in edited_df.iterrows():
 
