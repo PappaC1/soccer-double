@@ -41,7 +41,6 @@ LEAGUE_ENDPOINTS = [
     "https://espn.com",
     "https://espn.com",
     "https://espn.com",
-    "https://espn.com",
 ]
 
 @st.cache_data(ttl=3600)
@@ -114,24 +113,26 @@ def predict_scorelines(home_name, away_name, home_strength, away_strength, g_fac
     return pick, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
 
 def normalize_odds(odds_str):
-    """Converts OCR odds like '250' or '2,50' into valid float 2.50."""
     val = float(odds_str.replace(",", "."))
-    if val >= 20:  # Missing decimal point on 3-digit odds like 250 -> 2.50
+    if val >= 20:
         val = val / 100.0
     return round(val, 2)
 
 def clean_team_name(name):
-    """Strips club crest OCR artifacts and fixes common misreads."""
+    """Strips club crest OCR artifacts (VV, WA, &, D) and fixes common misreads."""
     name = name.upper().strip()
-    # Remove stray single letters/symbols at start or end caused by club badges
+    # Remove stray badge characters/prefixes like VV, WA, W, S, B, D
     name = re.sub(r'^[^A-Z]+', '', name)
-    name = re.sub(r'^[A-Z]\s+', '', name)
-    name = re.sub(r'\s+[A-Z]$', '', name)
-    # Fix known OCR club-crest distortions
+    name = re.sub(r'^(VV|WA|VW|WW|SV|BV|[A-Z])\s+', '', name)
+    name = re.sub(r'\s+(VV|WA|D|S|[A-Z])$', '', name)
+    name = re.sub(r'[^A-Z\s\.\'-]', '', name).strip()
+
     replacements = {
         "AVCSPURE": "AUGSBURG",
+        "AVCSSURE": "AUGSBURG",
         "LLARREAL": "VILLARREAL",
-        "MONCHENGLADI": "MONCHENGLADBACH",
+        "MAN U": "MANCHESTER UNITED",
+        "MAN UTD": "MANCHESTER UNITED",
     }
     for bad, good in replacements.items():
         if bad in name:
@@ -147,22 +148,24 @@ def extract_matches_from_image(image):
     processed_img = preprocess_for_ocr(image)
     raw_text = pytesseract.image_to_string(processed_img, config="--psm 6")
 
-    # Strip headers, dates, and club-crest symbols
+    # Strip headers, dates, and club-crest symbols that interrupt team names/odds
     noise_patterns = [
         r'Germany\s*BUNDESLIGA\w*', r'Spain\s*LaLiga\s*\d*/?\d*',
-        r'Italy\s*Serie\s*A\w*', r'France\s*Ligue\s*1\w*',
+        r'Italy\s*Serie\s*A\w*', r'France\s*[-_]*\s*Ligue\s*1\w*',
         r'England\s*Premier\s*League\w*', r'England\s*Championship\w*',
         r'\b(BUNDESLIGA|LALIGA|SERIE\s*A|LIGUE\s*1|PREMIER\s*LEAGUE|CHAMPIONSHIP)\b',
         r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*\d+\s*[A-Za-z]+,?\s*\d{1,2}:\d{2}',
-        r'[~=@®¢£¥§©™|\\\/]+'
+        r'\(\s*[A-Z]\s*\(',  # Fixes "( D (2.60)" -> "("
+        r'[~=@®¢£¥§©™&|\\\/_]+'
     ]
     cleaned = raw_text
     for npat in noise_patterns:
-        cleaned = re.sub(npat, ' ', cleaned, flags=re.IGNORECASE)
+        replacement = '(' if npat == r'\(\s*[A-Z]\s*\(' else ' '
+        cleaned = re.sub(npat, replacement, cleaned, flags=re.IGNORECASE)
 
     cleaned = re.sub(r'\s+', ' ', cleaned)
 
-    # Matches odds WITH or WITHOUT decimal points (e.g. 0.90 or 250)
+    # Matches teams and odds even if a stray letter sits right before '('
     pattern = r'([A-Za-z][A-Za-z\s\.\'-]{2,34}?)\s*[\(\[]\s*(\d+(?:[\.,]\d+)?)\s*[\)\]]\s*v[s\.]?\s*([A-Za-z][A-Za-z\s\.\'-]{2,34}?)\s*[\(\[]\s*(\d+(?:[\.,]\d+)?)\s*[\)\]]'
     matches = re.findall(pattern, cleaned, flags=re.IGNORECASE)
     return matches, raw_text
