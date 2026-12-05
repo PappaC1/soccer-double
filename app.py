@@ -141,8 +141,8 @@ def normalize_odds(odds_str):
 def clean_team_name(name):
     name = name.upper().strip()
     name = re.sub(r'^[^A-Z]+', '', name)
-    name = re.sub(r'^(VV|WA|VW|WW|SV|BV|[A-Z])\s+', '', name)
-    name = re.sub(r'\s+(VV|WA|D|S|[A-Z])$', '', name)
+    name = re.sub(r'^(VV|YY|WA|VW|WW|SV|BV|[A-Z])\s+', '', name)
+    name = re.sub(r'\s+(VV|YY|WA|D|S|[A-Z])$', '', name)
     name = re.sub(r'[^A-Z\s\.\'-]', '', name).strip()
 
     replacements = {
@@ -264,7 +264,7 @@ if uploaded_files:
         st.subheader("3. Final Punters Challenge Picks")
         results_df = pd.DataFrame(final_predictions)
 
-        # Summary metrics row
         bankers = sum(1 for c in results_df["Confidence"] if "Banker" in c)
         leans = sum(1 for c in results_df["Confidence"] if "Lean" in c)
+        tossups = sum(1 for c in results_df["Confidence"] if "Toss-Up" in c)
 
