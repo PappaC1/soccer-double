@@ -280,6 +280,69 @@ if uploaded_files:
         w_odds = odds_weight / 100.0
         w_form = form_weight / 100.0
 
-        with st.spinner("Fetching live form & head-to-head history..."):
+                with st.spinner("Fetching live form & head-to-head history..."):
             for _, row in edited_df.iterrows():
+                home_clean = str(row["Home Team"]).upper().strip()
+                away_clean = str(row["Away Team"]).upper().strip()
+                h_odds = float(row["Home Odds"])
+                a_odds = float(row["Away Odds"])
+
+                hb_home_prob = (1 / (h_odds + 1)) * 100
+                hb_away_prob = (1 / (a_odds + 1)) * 100
+
+                matched_team = get_close_matches(home_clean, espn_teams, n=1, cutoff=0.5)
+                if matched_team:
+                    info = espn_data[matched_team[0]]
+                    h_form = calculate_form_win_pct(info["Home Record"])
+                    a_form = calculate_form_win_pct(info["Away Record"])
+                    form_str = f"{info['Home Record']} / {info['Away Record']}"
+
+                    model_home = (hb_home_prob * w_odds) + (h_form * w_form)
+                    model_away = (hb_away_prob * w_odds) + (a_form * w_form)
+                else:
+                    form_str = "No live match"
+                    model_home = hb_home_prob
+                    model_away = hb_away_prob
+
+                h2h_str, h2h_edge = fetch_h2h_stats(home_clean, away_clean)
+                model_home = max(5.0, model_home + h2h_edge)
+                model_away = max(5.0, model_away - h2h_edge)
+
+                pick, confidence, top_score, alt_score, margin = predict_scorelines(
+                    home_clean, away_clean, model_home, model_away, goal_factor
+                )
+
+                final_predictions.append({
+                    "Fixture": f"{home_clean} vs {away_clean}",
+                    "Confidence": confidence,
+                    "Pick": pick,
+                    "Top Score": top_score,
+                    "Margin": margin,
+                    "H2H (Last 5)": h2h_str,
+                    "Form (H / A)": form_str,
+                    "Alt": alt_score
+                })
+
+        st.subheader("3. Final Punters Challenge Picks")
+        results_df = pd.DataFrame(final_predictions)
+
+        bankers = sum(1 for c in results_df["Confidence"] if "Banker" in c)
+        leans = sum(1 for c in results_df["Confidence"] if "Lean" in c)
+        tossups = sum(1 for c in results_df["Confidence"] if "Toss-Up" in c)
+
+        col1, col2, col3 = st.columns(3)
+        col1.metric("🟢 Bankers", bankers)
+        col2.metric("🟡 Leans", leans)
+        col3.metric("🔴 Toss-Ups", tossups)
+
+        st.dataframe(results_df, width="stretch")
+
+        csv = results_df.to_csv(index=False).encode('utf-8')
+        st.download_button("Download Picks CSV", csv, "punters_picks.csv", "text/csv")
+    else:
+        st.warning("No matches detected. Check the raw OCR text below to see what was read.")
+
+    with st.expander("🔍 Debug: View Raw OCR Text"):
+        st.text("\n\n".join(all_debug_text))
+
 
