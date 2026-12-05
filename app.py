@@ -9,7 +9,7 @@ from difflib import get_close_matches
 
 st.set_page_config(page_title="Punters Challenge Predictor", layout="centered")
 st.title("⚽ Punters Challenge Predictor")
-st.write("Upload screenshots, tweak misread teams/odds, and spot Banker picks.")
+st.write("Upload screenshots, tweak misread teams/odds, and spot Banker picks with H2H stats.")
 
 with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
     odds_weight = st.slider(
@@ -30,14 +30,20 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
         step=0.05
     )
 
-ESPN_BASE = "https://espn.com"
+# --- LIVE APIS (NO PAID KEYS REQUIRED) ---
+ESPN_HOST = "https://espn.com"
+ESPN_PATH = "apis/site/v2/sports/soccer"
 LEAGUE_CODES = ["eng.1", "eng.2", "ger.1", "esp.1", "ita.1", "fra.1"]
+
+TSDB_HOST = "https://thesportsdb.com"
+TSDB_PATH = "api/v1/json/3/searchevents.php"
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
+    """Fetches live fixtures and W-D-L records from ESPN."""
     espn_matches = {}
     for code in LEAGUE_CODES:
-        url = f"{ESPN_BASE}/{code}/scoreboard"
+        url = f"https://{ESPN_HOST}/{ESPN_PATH}/{code}/scoreboard"
         try:
             res = requests.get(url, timeout=10).json()
             for event in res.get("events", []):
@@ -57,6 +63,76 @@ def fetch_espn_data():
         except Exception:
             continue
     return espn_matches
+
+@st.cache_data(ttl=86400)
+def fetch_h2h_stats(home_team, away_team):
+    """Fetches past head-to-head results between two teams from TheSportsDB."""
+    # Map short names to standard club names for better H2H search matches
+    name_map = {
+        "MANCHESTER UNITED": "Manchester_United",
+        "MAN CITY": "Manchester_City",
+        "NEWCASTLE": "Newcastle_United",
+        "LEEDS": "Leeds_United",
+        "LEVERKUSEN": "Bayer_Leverkusen",
+        "MONCHENGLADBACH": "Borussia_Monchengladbach",
+        "COLOGNE": "FC_Koln",
+        "STRASBOURG ALSACE": "Strasbourg",
+        "CELTA DE VIGO": "Celta_Vigo",
+        "NOTTINGHAM": "Nottingham_Forest",
+        "TOTTENHAM": "Tottenham_Hotspur",
+    }
+    h_query = name_map.get(home_team, home_team.title().replace(" ", "_"))
+    a_query = name_map.get(away_team, away_team.title().replace(" ", "_"))
+
+    events = []
+    for pair in [f"{h_query}_vs_{a_query}", f"{a_query}_vs_{h_query}"]:
+        try:
+            url = f"https://{TSDB_HOST}/{TSDB_PATH}?e={pair}"
+            res = requests.get(url, timeout=8).json()
+            if res and res.get("event"):
+                events.extend(res["event"])
+        except Exception:
+            continue
+
+    # Filter only completed soccer matches with scores
+    completed = []
+    seen_ids = set()
+    for ev in events:
+        eid = ev.get("idEvent")
+        if eid in seen_ids:
+            continue
+        seen_ids.add(eid)
+        if ev.get("strSport") == "Soccer" and ev.get("intHomeScore") is not None and ev.get("intAwayScore") is not None:
+            completed.append(ev)
+
+    if not completed:
+        return "No H2H history", 0.0
+
+    # Sort newest first and take last 5 meetings
+    completed.sort(key=lambda x: x.get("dateEvent", ""), reverse=True)
+    recent = completed[:5]
+
+    h_wins, draws, a_wins, total_goals = 0, 0, 0, 0
+    h_key = h_query.replace("_", " ").lower()[:6]
+
+    for ev in recent:
+        hs = int(ev["intHomeScore"])
+        as_ = int(ev["intAwayScore"])
+        total_goals += (hs + as_)
+        ev_home = ev.get("strHomeTeam", "").lower()
+
+        if hs == as_:
+            draws += 1
+        elif (h_key in ev_home and hs > as_) or (h_key not in ev_home and as_ > hs):
+            h_wins += 1
+        else:
+            a_wins += 1
+
+    avg_goals = round(total_goals / len(recent), 1)
+    # Small edge adjustment (-5% to +5%) based on H2H dominance
+    h2h_edge = ((h_wins - a_wins) / len(recent)) * 5.0
+    summary = f"{h_wins}W-{draws}D-{a_wins}L ({avg_goals}g)"
+    return summary, h2h_edge
 
 def calculate_form_win_pct(record_str):
     try:
@@ -203,68 +279,6 @@ if uploaded_files:
 
         espn_data = fetch_espn_data()
         espn_teams = list(espn_data.keys())
-        final_predictions = []
 
-        w_odds = odds_weight / 100.0
-        w_form = form_weight / 100.0
-
-        for _, row in edited_df.iterrows():
-            home_clean = str(row["Home Team"]).upper().strip()
-            away_clean = str(row["Away Team"]).upper().strip()
-            h_odds = float(row["Home Odds"])
-            a_odds = float(row["Away Odds"])
-
-            hb_home_prob = (1 / (h_odds + 1)) * 100
-            hb_away_prob = (1 / (a_odds + 1)) * 100
-
-            matched_team = get_close_matches(home_clean, espn_teams, n=1, cutoff=0.5)
-            if matched_team:
-                info = espn_data[matched_team[0]]
-                h_form = calculate_form_win_pct(info["Home Record"])
-                a_form = calculate_form_win_pct(info["Away Record"])
-                form_str = f"{info['Home Record']} / {info['Away Record']}"
-
-                model_home = (hb_home_prob * w_odds) + (h_form * w_form)
-                model_away = (hb_away_prob * w_odds) + (a_form * w_form)
-            else:
-                form_str = "No live match"
-                model_home = hb_home_prob
-                model_away = hb_away_prob
-
-            pick, confidence, top_score, alt_score, margin = predict_scorelines(
-                home_clean, away_clean, model_home, model_away, goal_factor
-            )
-
-            final_predictions.append({
-                "Fixture": f"{home_clean} vs {away_clean}",
-                "Confidence": confidence,
-                "Pick": pick,
-                "Top Score": top_score,
-                "Margin": margin,
-                "Form (H / A)": form_str,
-                "Alt": alt_score
-            })
-
-        st.subheader("3. Final Punters Challenge Picks")
-        results_df = pd.DataFrame(final_predictions)
-
-        bankers = sum(1 for c in results_df["Confidence"] if "Banker" in c)
-        leans = sum(1 for c in results_df["Confidence"] if "Lean" in c)
-        tossups = sum(1 for c in results_df["Confidence"] if "Toss-Up" in c)
-
-        col1, col2, col3 = st.columns(3)
-        col1.metric("🟢 Bankers", bankers)
-        col2.metric("🟡 Leans", leans)
-        col3.metric("🔴 Toss-Ups", tossups)
-
-        st.dataframe(results_df, use_container_width=True)
-
-        csv = results_df.to_csv(index=False).encode('utf-8')
-        st.download_button("Download Picks CSV", csv, "punters_picks.csv", "text/csv")
-    else:
-        st.warning("No matches detected. Check the raw OCR text below to see what was read.")
-
-    with st.expander("🔍 Debug: View Raw OCR Text"):
-        st.text("\n\n".join(all_debug_text))
 
 
