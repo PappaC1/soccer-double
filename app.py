@@ -308,7 +308,7 @@ if uploaded_files:
                     model_home = (hb_home_prob * w_odds) + (h_form * w_form)
                     model_away = (hb_away_prob * w_odds) + (a_form * w_form)
                     h2h_str, h2h_edge = fetch_espn_h2h(
-                    info.get("League Code"), info.get("Event ID"), info.get("Home ID")
+                        info.get("League Code"), info.get("Event ID"), info.get("Home ID"), away_clean
                     )
                 else:
                     form_str = "No live match"
@@ -329,10 +329,7 @@ if uploaded_files:
                     "Pick": pick,
                     "Top Score": top_score,
                     "Margin": margin,
-                     h2h_str, h2h_edge = fetch_espn_h2h(
-                        info.get("League Code"), info.get("Event ID"), info.get("Home ID"), away_clean
-                    )
-
+                    "H2H (Last 5)": h2h_str,
                     "Form (H / A)": form_str,
                     "Alt": alt_score
                 })
@@ -358,4 +355,3 @@ if uploaded_files:
 
     with st.expander("🔍 Debug: View Raw OCR Text"):
         st.text("\n\n".join(all_debug_text))
-
