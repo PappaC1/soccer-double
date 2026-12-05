@@ -11,8 +11,8 @@ st.set_page_config(page_title="Punters Challenge Predictor", layout="centered")
 st.title("⚽ Punters Challenge Predictor")
 st.write("Upload screenshots, tweak misread teams/odds, and adjust model weights.")
 
-# --- SIDEBAR / EXPANDER CONTROLS ---
-with st.expander("⚙️ Model Weight & Goal Settings", expanded=True):
+# --- MODEL SETTINGS ---
+with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
     odds_weight = st.slider(
         "Hollywoodbets Odds Weight (%)",
         min_value=0,
@@ -30,10 +30,10 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=True):
         max_value=1.4,
         value=1.0,
         step=0.05,
-        help="Increase if you expect a high-scoring weekend; decrease for tight games."
+        help="Increase for high-scoring weekends; decrease for tight games."
     )
 
-# --- ESPN PUBLIC API ENDPOINTS ---
+# --- REAL ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
 LEAGUE_ENDPOINTS = {
     "Premier League": "https://espn.com",
     "Championship": "https://espn.com",
@@ -45,7 +45,7 @@ LEAGUE_ENDPOINTS = {
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
-    """Fetches current fixtures and team win-draw-loss records from ESPN."""
+    """Fetches live fixtures and W-D-L records from ESPN."""
     espn_matches = {}
     for league, url in LEAGUE_ENDPOINTS.items():
         try:
@@ -61,7 +61,6 @@ def fetch_espn_data():
                 away_rec = away.get("records", [{}])[0].get("summary", "0-0-0")
 
                 espn_matches[home_name] = {
-                    "League": league,
                     "Home Record": home_rec,
                     "Away Record": away_rec,
                 }
@@ -70,7 +69,6 @@ def fetch_espn_data():
     return espn_matches
 
 def calculate_form_win_pct(record_str):
-    """Converts 'W-D-L' string into a points-per-game percentage."""
     try:
         w, d, l = map(int, record_str.split("-"))
         total_games = w + d + l
@@ -82,11 +80,9 @@ def calculate_form_win_pct(record_str):
         return 50.0
 
 def poisson_prob(k, lamb):
-    """Calculates Poisson probability of k goals given expected goals lambda."""
     return (lamb ** k) * math.exp(-lamb) / math.factorial(k)
 
-def predict_scorelines(home_strength, away_strength, g_factor=1.0):
-    """Calculates top 2 scorelines and winning margin via Poisson distribution."""
+def predict_scorelines(home_name, away_name, home_strength, away_strength, g_factor=1.0):
     total = home_strength + away_strength
     h_share = home_strength / total if total > 0 else 0.55
     a_share = away_strength / total if total > 0 else 0.45
@@ -105,21 +101,34 @@ def predict_scorelines(home_strength, away_strength, g_factor=1.0):
 
     diff = abs(top1[0] - top1[1])
     if top1[0] == top1[1]:
+        pick = "DRAW"
         margin = "Draw"
-    elif diff == 1:
-        margin = "Win by 1"
-    elif diff == 2:
-        margin = "Win by 2"
+    elif top1[0] > top1[1]:
+        pick = home_name
+        margin = f"Win by {diff}" if diff < 3 else "Win by 3+"
     else:
-        margin = "Win by 3+"
+        pick = away_name
+        margin = f"Win by {diff}" if diff < 3 else "Win by 3+"
 
-    return f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
+    return pick, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
 
 def extract_matches_from_image(image):
     raw_text = pytesseract.image_to_string(image)
-    cleaned_text = re.sub(r'\s+', ' ', raw_text)
-    pattern = r'([A-Z\s]{3,25})\s*\((\d+\.\d+)\)\s*vs\s*([A-Z\s]{3,25})\s*\((\d+\.\d+)\)'
-    return re.findall(pattern, cleaned_text)
+    # Remove league headers & dates that confuse OCR line merging
+    noise_words = [
+        r'Germany\s+BUNDESLIGA', r'Spain\s+LaLiga\s*\d*/?\d*',
+        r'Italy\s+Serie\s+A', r'France\s+Ligue\s+1',
+        r'BUNDESLIGA', r'LALIGA', r'SERIE A', r'LIGUE 1',
+        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*\d+\s*[A-Za-z]+,\s*\d+:\d+'
+    ]
+    cleaned = raw_text
+    for nw in noise_words:
+        cleaned = re.sub(nw, ' ', cleaned, flags=re.IGNORECASE)
+
+    cleaned = re.sub(r'\s+', ' ', cleaned)
+    # Match team names up to 35 chars so multi-word names like STRASBOURG ALSACE match
+    pattern = r'([A-Z][A-Z\s\.\'-]{2,32}?)\s*\((\d+\.\d+)\)\s*vs\s*([A-Z][A-Z\s\.\'-]{2,32}?)\s*\((\d+\.\d+)\)'
+    return re.findall(pattern, cleaned)
 
 # --- FILE UPLOAD & EDITABLE TABLE ---
 uploaded_files = st.file_uploader(
@@ -150,7 +159,6 @@ if uploaded_files:
             key="ocr_editor"
         )
 
-        # --- RUN PREDICTIONS ON EDITED DATA ---
         espn_data = fetch_espn_data()
         espn_teams = list(espn_data.keys())
         final_predictions = []
@@ -167,7 +175,7 @@ if uploaded_files:
             hb_home_prob = (1 / (h_odds + 1)) * 100
             hb_away_prob = (1 / (a_odds + 1)) * 100
 
-            matched_team = get_close_matches(home_clean, espn_teams, n=1, cutoff=0.5)
+            matched_team = get_close_matches(home_clean, espn_teams, n=1, cutoff=0.45)
             if matched_team:
                 info = espn_data[matched_team[0]]
                 h_form = calculate_form_win_pct(info["Home Record"])
@@ -177,19 +185,20 @@ if uploaded_files:
                 model_home = (hb_home_prob * w_odds) + (h_form * w_form)
                 model_away = (hb_away_prob * w_odds) + (a_form * w_form)
             else:
-                form_str = "Not found"
+                form_str = "No live match"
                 model_home = hb_home_prob
                 model_away = hb_away_prob
 
-            pick = home_clean if model_home >= model_away else away_clean
-            top_score, alt_score, margin = predict_scorelines(model_home, model_away, goal_factor)
+            pick, top_score, alt_score, margin = predict_scorelines(
+                home_clean, away_clean, model_home, model_away, goal_factor
+            )
 
             final_predictions.append({
                 "Fixture": f"{home_clean} vs {away_clean}",
-                "Form (H / A)": form_str,
                 "Pick": pick,
-                "Margin": margin,
                 "Top Score": top_score,
+                "Margin": margin,
+                "Form (H / A)": form_str,
                 "Alt": alt_score
             })
 
