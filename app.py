@@ -280,7 +280,7 @@ if uploaded_files:
         w_odds = odds_weight / 100.0
         w_form = form_weight / 100.0
 
-                with st.spinner("Fetching live form & head-to-head history..."):
+        with st.spinner("Fetching live form & head-to-head history..."):
             for _, row in edited_df.iterrows():
                 home_clean = str(row["Home Team"]).upper().strip()
                 away_clean = str(row["Away Team"]).upper().strip()
