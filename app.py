@@ -34,7 +34,7 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
     )
 
 # --- LIVE ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
-ESPN_BASE = "https://espn.com"
+ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 LEAGUE_CODES = ["eng.1", "eng.2", "ger.1", "esp.1", "ita.1", "fra.1"]
 
 @st.cache_data(ttl=3600)
