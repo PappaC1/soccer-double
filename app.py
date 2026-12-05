@@ -1,6 +1,6 @@
 import streamlit as st
 import pytesseract
-from PIL import Image
+from PIL import Image, ImageOps
 import pandas as pd
 import requests
 import re
@@ -33,21 +33,23 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
         help="Increase for high-scoring weekends; decrease for tight games."
     )
 
-# --- REAL ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
-LEAGUE_ENDPOINTS = {
-    "Premier League": "https://espn.com",
-    "Championship": "https://espn.com",
-    "Bundesliga": "https://espn.com",
-    "LaLiga": "https://espn.com",
-    "Serie A": "https://espn.com",
-    "Ligue 1": "https://espn.com",
-}
+# --- LIVE ESPN PUBLIC SCOREBOARD API (ALL LEAGUES) ---
+ESPN_ALL_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
+EXTRA_LEAGUES = [
+    "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard",
+    "https://espn.com",
+    "https://espn.com",
+    "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard",
+    "https://espn.com",
+    "https://espn.com",
+]
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
     """Fetches live fixtures and W-D-L records from ESPN."""
     espn_matches = {}
-    for league, url in LEAGUE_ENDPOINTS.items():
+    urls = [ESPN_ALL_URL] + EXTRA_LEAGUES
+    for url in urls:
         try:
             res = requests.get(url, timeout=10).json()
             for event in res.get("events", []):
@@ -57,13 +59,13 @@ def fetch_espn_data():
                 away = next(c for c in competitors if c["homeAway"] == "away")
 
                 home_name = home["team"]["shortDisplayName"].upper()
+                home_full = home["team"]["displayName"].upper()
                 home_rec = home.get("records", [{}])[0].get("summary", "0-0-0")
                 away_rec = away.get("records", [{}])[0].get("summary", "0-0-0")
 
-                espn_matches[home_name] = {
-                    "Home Record": home_rec,
-                    "Away Record": away_rec,
-                }
+                record_info = {"Home Record": home_rec, "Away Record": away_rec}
+                espn_matches[home_name] = record_info
+                espn_matches[home_full] = record_info
         except Exception:
             continue
     return espn_matches
@@ -112,23 +114,38 @@ def predict_scorelines(home_name, away_name, home_strength, away_strength, g_fac
 
     return pick, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
 
+def preprocess_for_ocr(image):
+    """Upscales image 2x and converts to grayscale so small odds/team names read cleanly."""
+    gray = ImageOps.grayscale(image)
+    w, h = gray.size
+    upscaled = gray.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    return upscaled
+
 def extract_matches_from_image(image):
-    raw_text = pytesseract.image_to_string(image)
-    # Remove league headers & dates that confuse OCR line merging
-    noise_words = [
-        r'Germany\s+BUNDESLIGA', r'Spain\s+LaLiga\s*\d*/?\d*',
-        r'Italy\s+Serie\s+A', r'France\s+Ligue\s+1',
-        r'BUNDESLIGA', r'LALIGA', r'SERIE A', r'LIGUE 1',
-        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*\d+\s*[A-Za-z]+,\s*\d+:\d+'
+    processed_img = preprocess_for_ocr(image)
+    # --psm 6 assumes a uniform block of text, keeping rows in order
+    raw_text = pytesseract.image_to_string(processed_img, config="--psm 6")
+
+    # Strip league titles, country headers, and kickoff timestamps
+    noise_patterns = [
+        r'Germany\s*BUNDESLIGA\w*', r'Spain\s*LaLiga\s*\d*/?\d*',
+        r'Italy\s*Serie\s*A\w*', r'France\s*Ligue\s*1\w*',
+        r'England\s*Premier\s*League\w*', r'England\s*Championship\w*',
+        r'\b(BUNDESLIGA|LALIGA|SERIE A|LIGUE 1|PREMIER LEAGUE|CHAMPIONSHIP)\b',
+        r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*\d+\s*[A-Za-z]+,?\s*\d{1,2}:\d{2}'
     ]
     cleaned = raw_text
-    for nw in noise_words:
-        cleaned = re.sub(nw, ' ', cleaned, flags=re.IGNORECASE)
+    for npat in noise_patterns:
+        cleaned = re.sub(npat, ' ', cleaned, flags=re.IGNORECASE)
 
+    # Normalize commas in decimals (e.g. 0,90 -> 0.90) and flatten newlines
+    cleaned = re.sub(r'(\d),(\d)', r'\1.\2', cleaned)
     cleaned = re.sub(r'\s+', ' ', cleaned)
-    # Match team names up to 35 chars so multi-word names like STRASBOURG ALSACE match
-    pattern = r'([A-Z][A-Z\s\.\'-]{2,32}?)\s*\((\d+\.\d+)\)\s*vs\s*([A-Z][A-Z\s\.\'-]{2,32}?)\s*\((\d+\.\d+)\)'
-    return re.findall(pattern, cleaned)
+
+    # Flexible pattern allowing optional spaces/OCR quirks around brackets and 'vs'
+    pattern = r'([A-Z][A-Z\s\.\'-]{2,32}?)\s*[\(\[]\s*(\d+\.\d+)\s*[\)\]]\s*v[s\.]?\s*([A-Z][A-Z\s\.\'-]{2,32}?)\s*[\(\[]\s*(\d+\.\d+)\s*[\)\]]'
+    matches = re.findall(pattern, cleaned, flags=re.IGNORECASE)
+    return matches, raw_text
 
 # --- FILE UPLOAD & EDITABLE TABLE ---
 uploaded_files = st.file_uploader(
@@ -139,14 +156,17 @@ uploaded_files = st.file_uploader(
 
 if uploaded_files:
     raw_rows = []
-    for file in uploaded_files:
+    all_debug_text = []
+
+    for idx, file in enumerate(uploaded_files, start=1):
         img = Image.open(file)
-        matches = extract_matches_from_image(img)
+        matches, raw_txt = extract_matches_from_image(img)
+        all_debug_text.append(f"--- Screenshot {idx} ---\n{raw_txt}")
         for home, h_odds, away, a_odds in matches:
             raw_rows.append({
-                "Home Team": home.strip(),
+                "Home Team": home.strip().upper(),
                 "Home Odds": float(h_odds),
-                "Away Team": away.strip(),
+                "Away Team": away.strip().upper(),
                 "Away Odds": float(a_odds),
             })
 
@@ -175,7 +195,7 @@ if uploaded_files:
             hb_home_prob = (1 / (h_odds + 1)) * 100
             hb_away_prob = (1 / (a_odds + 1)) * 100
 
-            matched_team = get_close_matches(home_clean, espn_teams, n=1, cutoff=0.45)
+            matched_team = get_close_matches(home_clean, espn_teams, n=1, cutoff=0.5)
             if matched_team:
                 info = espn_data[matched_team[0]]
                 h_form = calculate_form_win_pct(info["Home Record"])
@@ -185,7 +205,7 @@ if uploaded_files:
                 model_home = (hb_home_prob * w_odds) + (h_form * w_form)
                 model_away = (hb_away_prob * w_odds) + (a_form * w_form)
             else:
-                form_str = "No live match"
+                form_str = "Not on ESPN"
                 model_home = hb_home_prob
                 model_away = hb_away_prob
 
@@ -209,4 +229,7 @@ if uploaded_files:
         csv = results_df.to_csv(index=False).encode('utf-8')
         st.download_button("Download Picks CSV", csv, "punters_picks.csv", "text/csv")
     else:
-        st.warning("No matches detected. Try cropping closer to the team names and odds.")
+        st.warning("No matches detected. Check the raw OCR text below to see what was read.")
+
+    with st.expander("🔍 Debug: View Raw OCR Text"):
+        st.text("\n\n".join(all_debug_text))
