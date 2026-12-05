@@ -1,4 +1,4 @@
-7import streamlit as st
+import streamlit as st
 import pytesseract
 from PIL import Image, ImageOps
 import pandas as pd
@@ -9,7 +9,7 @@ from difflib import get_close_matches
 
 st.set_page_config(page_title="Punters Challenge Predictor", layout="centered")
 st.title("⚽ Punters Challenge Predictor")
-st.write("Upload screenshots, tweak misread teams/odds, and adjust model weights.")
+st.write("Upload screenshots, tweak misread teams/odds, and spot Banker picks.")
 
 # --- MODEL SETTINGS ---
 with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
@@ -33,21 +33,16 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
         help="Increase for high-scoring weekends; decrease for tight games."
     )
 
-# --- FULL ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
-LEAGUE_ENDPOINTS = [
-    "https://espn.com",
-    "https://espn.com",
-    "https://espn.com",
-    "https://espn.com",
-    "https://espn.com",
-]
-
+# --- LIVE ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
+ESPN_BASE = "https://espn.com"
+LEAGUE_CODES = ["eng.1", "eng.2", "ger.1", "esp.1", "ita.1", "fra.1"]
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
     """Fetches live fixtures and W-D-L records from ESPN."""
     espn_matches = {}
-    for url in LEAGUE_ENDPOINTS:
+    for code in LEAGUE_CODES:
+        url = f"{ESPN_BASE}/{code}/scoreboard"
         try:
             res = requests.get(url, timeout=10).json()
             for event in res.get("events", []):
@@ -100,17 +95,42 @@ def predict_scorelines(home_name, away_name, home_strength, away_strength, g_fac
     top1, top2 = scores[0], scores[1]
 
     diff = abs(top1[0] - top1[1])
+    top_prob_pct = round(max(home_strength, away_strength), 1)
+
     if top1[0] == top1[1]:
         pick = "DRAW"
         margin = "Draw"
+        confidence = "🔴 Toss-Up"
     elif top1[0] > top1[1]:
         pick = home_name
         margin = f"Win by {diff}" if diff < 3 else "Win by 3+"
+        if top_prob_pct >= 65 and diff >= 2:
+            confidence = "🟢 Banker"
+        elif top_prob_pct >= 52:
+            confidence = "🟡 Lean"
+        else:
+            confidence = "🔴 Toss-Up"
     else:
         pick = away_name
         margin = f"Win by {diff}" if diff < 3 else "Win by 3+"
+        if top_prob_pct >= 65 and diff >= 2:
+            confidence = "🟢 Banker"
+        elif top_prob_pct >= 52:
+            confidence = "🟡 Lean"
+        else:
+            confidence = "🔴 Toss-Up"
 
-    return pick, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
+    return pick, confidence, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
+
+def style_confidence(val):
+    """Applies background and text colors to the Confidence column."""
+    if "Banker" in str(val):
+        return "background-color: #d4edda; color: #155724; font-weight: bold;"
+    elif "Lean" in str(val):
+        return "background-color: #fff3cd; color: #856404; font-weight: bold;"
+    elif "Toss-Up" in str(val):
+        return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
+    return ""
 
 def normalize_odds(odds_str):
     val = float(odds_str.replace(",", "."))
@@ -119,9 +139,7 @@ def normalize_odds(odds_str):
     return round(val, 2)
 
 def clean_team_name(name):
-    """Strips club crest OCR artifacts (VV, WA, &, D) and fixes common misreads."""
     name = name.upper().strip()
-    # Remove stray badge characters/prefixes like VV, WA, W, S, B, D
     name = re.sub(r'^[^A-Z]+', '', name)
     name = re.sub(r'^(VV|WA|VW|WW|SV|BV|[A-Z])\s+', '', name)
     name = re.sub(r'\s+(VV|WA|D|S|[A-Z])$', '', name)
@@ -148,14 +166,13 @@ def extract_matches_from_image(image):
     processed_img = preprocess_for_ocr(image)
     raw_text = pytesseract.image_to_string(processed_img, config="--psm 6")
 
-    # Strip headers, dates, and club-crest symbols that interrupt team names/odds
     noise_patterns = [
         r'Germany\s*BUNDESLIGA\w*', r'Spain\s*LaLiga\s*\d*/?\d*',
         r'Italy\s*Serie\s*A\w*', r'France\s*[-_]*\s*Ligue\s*1\w*',
         r'England\s*Premier\s*League\w*', r'England\s*Championship\w*',
         r'\b(BUNDESLIGA|LALIGA|SERIE\s*A|LIGUE\s*1|PREMIER\s*LEAGUE|CHAMPIONSHIP)\b',
         r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*\d+\s*[A-Za-z]+,?\s*\d{1,2}:\d{2}',
-        r'\(\s*[A-Z]\s*\(',  # Fixes "( D (2.60)" -> "("
+        r'\(\s*[A-Z]\s*\(',
         r'[~=@®¢£¥§©™&|\\\/_]+'
     ]
     cleaned = raw_text
@@ -164,8 +181,6 @@ def extract_matches_from_image(image):
         cleaned = re.sub(npat, replacement, cleaned, flags=re.IGNORECASE)
 
     cleaned = re.sub(r'\s+', ' ', cleaned)
-
-    # Matches teams and odds even if a stray letter sits right before '('
     pattern = r'([A-Za-z][A-Za-z\s\.\'-]{2,34}?)\s*[\(\[]\s*(\d+(?:[\.,]\d+)?)\s*[\)\]]\s*v[s\.]?\s*([A-Za-z][A-Za-z\s\.\'-]{2,34}?)\s*[\(\[]\s*(\d+(?:[\.,]\d+)?)\s*[\)\]]'
     matches = re.findall(pattern, cleaned, flags=re.IGNORECASE)
     return matches, raw_text
@@ -228,16 +243,17 @@ if uploaded_files:
                 model_home = (hb_home_prob * w_odds) + (h_form * w_form)
                 model_away = (hb_away_prob * w_odds) + (a_form * w_form)
             else:
-                form_str = "Not on ESPN"
+                form_str = "No live match"
                 model_home = hb_home_prob
                 model_away = hb_away_prob
 
-            pick, top_score, alt_score, margin = predict_scorelines(
+            pick, confidence, top_score, alt_score, margin = predict_scorelines(
                 home_clean, away_clean, model_home, model_away, goal_factor
             )
 
             final_predictions.append({
                 "Fixture": f"{home_clean} vs {away_clean}",
+                "Confidence": confidence,
                 "Pick": pick,
                 "Top Score": top_score,
                 "Margin": margin,
@@ -247,13 +263,8 @@ if uploaded_files:
 
         st.subheader("3. Final Punters Challenge Picks")
         results_df = pd.DataFrame(final_predictions)
-        st.dataframe(results_df, use_container_width=True)
 
-        csv = results_df.to_csv(index=False).encode('utf-8')
-        st.download_button("Download Picks CSV", csv, "punters_picks.csv", "text/csv")
-    else:
-        st.warning("No matches detected. Check the raw OCR text below to see what was read.")
-
-    with st.expander("🔍 Debug: View Raw OCR Text"):
-        st.text("\n\n".join(all_debug_text))
+        # Summary metrics row
+        bankers = sum(1 for c in results_df["Confidence"] if "Banker" in c)
+        leans = sum(1 for c in results_df["Confidence"] if "Lean" in c)
 
