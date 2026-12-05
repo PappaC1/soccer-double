@@ -40,13 +40,14 @@ TSDB_PATH = "api/v1/json/3/searchevents.php"
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
-    """Fetches live fixtures and W-D-L records from ESPN."""
+    """Fetches live fixtures, event IDs, and W-D-L records from ESPN."""
     espn_matches = {}
     for code in LEAGUE_CODES:
         url = f"https://{ESPN_HOST}/{ESPN_PATH}/{code}/scoreboard"
         try:
             res = requests.get(url, timeout=10).json()
             for event in res.get("events", []):
+                event_id = event.get("id")
                 comp = event["competitions"][0]
                 competitors = comp["competitors"]
                 home = next(c for c in competitors if c["homeAway"] == "home")
@@ -54,44 +55,69 @@ def fetch_espn_data():
 
                 home_name = home["team"]["shortDisplayName"].upper()
                 home_full = home["team"]["displayName"].upper()
+                home_id = home["team"]["id"]
                 home_rec = home.get("records", [{}])[0].get("summary", "0-0-0")
                 away_rec = away.get("records", [{}])[0].get("summary", "0-0-0")
 
-                record_info = {"Home Record": home_rec, "Away Record": away_rec}
+                record_info = {
+                    "Home Record": home_rec,
+                    "Away Record": away_rec,
+                    "Event ID": event_id,
+                    "League Code": code,
+                    "Home ID": home_id,
+                }
                 espn_matches[home_name] = record_info
                 espn_matches[home_full] = record_info
         except Exception:
             continue
     return espn_matches
 
-@st.cache_data(ttl=86400)
-def fetch_h2h_stats(home_team, away_team):
-    """Fetches past head-to-head results between two teams from TheSportsDB."""
-    name_map = {
-        "MANCHESTER UNITED": "Manchester_United",
-        "MAN CITY": "Manchester_City",
-        "NEWCASTLE": "Newcastle_United",
-        "LEEDS": "Leeds_United",
-        "LEVERKUSEN": "Bayer_Leverkusen",
-        "MONCHENGLADBACH": "Borussia_Monchengladbach",
-        "COLOGNE": "FC_Koln",
-        "STRASBOURG ALSACE": "Strasbourg",
-        "CELTA DE VIGO": "Celta_Vigo",
-        "NOTTINGHAM": "Nottingham_Forest",
-        "TOTTENHAM": "Tottenham_Hotspur",
-    }
-    h_query = name_map.get(home_team, home_team.title().replace(" ", "_"))
-    a_query = name_map.get(away_team, away_team.title().replace(" ", "_"))
 
-    events = []
-    for pair in [f"{h_query}_vs_{a_query}", f"{a_query}_vs_{h_query}"]:
-        try:
-            url = f"https://{TSDB_HOST}/{TSDB_PATH}?e={pair}"
-            res = requests.get(url, timeout=8).json()
-            if res and res.get("event"):
-                events.extend(res["event"])
-        except Exception:
-            continue
+@st.cache_data(ttl=86400)
+def fetch_espn_h2h(league_code, event_id, home_id):
+    """Fetches real head-to-head results from ESPN's match summary endpoint."""
+    if not league_code or not event_id:
+        return "No H2H history", 0.0
+
+    url = f"https://{ESPN_HOST}/{ESPN_PATH}/{league_code}/summary?event={event_id}"
+    try:
+        res = requests.get(url, timeout=8).json()
+        h2h_groups = res.get("headToHeadGames", [])
+        past_events = []
+        for grp in h2h_groups:
+            past_events.extend(grp.get("events", []))
+
+        if not past_events:
+            return "No H2H history", 0.0
+
+        recent = past_events[:5]
+        h_wins, draws, a_wins, total_goals = 0, 0, 0, 0
+
+        for ev in recent:
+            comps = ev.get("competitors", [])
+            if len(comps) < 2:
+                continue
+            c1, c2 = comps[0], comps[1]
+            s1, s2 = int(c1.get("score", 0)), int(c2.get("score", 0))
+            total_goals += (s1 + s2)
+
+            if s1 == s2:
+                draws += 1
+            elif (c1.get("id") == home_id and s1 > s2) or (c2.get("id") == home_id and s2 > s1):
+                h_wins += 1
+            else:
+                a_wins += 1
+
+        count = h_wins + draws + a_wins
+        if count == 0:
+            return "No H2H history", 0.0
+
+        avg_goals = round(total_goals / count, 1)
+        h2h_edge = ((h_wins - a_wins) / count) * 5.0
+        return f"{h_wins}W-{draws}D-{a_wins}L ({avg_goals}g)", h2h_edge
+    except Exception:
+        return "No H2H history", 0.0
+
 
     completed = []
     seen_ids = set()
@@ -299,10 +325,15 @@ if uploaded_files:
 
                     model_home = (hb_home_prob * w_odds) + (h_form * w_form)
                     model_away = (hb_away_prob * w_odds) + (a_form * w_form)
+                    h2h_str, h2h_edge = fetch_espn_h2h(
+                        info.get("League Code"), info.get("Event ID"), info.get("Home ID")
+                    )
                 else:
                     form_str = "No live match"
                     model_home = hb_home_prob
                     model_away = hb_away_prob
+                    h2h_str, h2h_edge = "No H2H history", 0.0
+
 
                 h2h_str, h2h_edge = fetch_h2h_stats(home_clean, away_clean)
                 model_home = max(5.0, model_home + h2h_edge)
@@ -344,5 +375,4 @@ if uploaded_files:
 
     with st.expander("🔍 Debug: View Raw OCR Text"):
         st.text("\n\n".join(all_debug_text))
-
 
