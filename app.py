@@ -1,4 +1,4 @@
-import streamlit as st
+7import streamlit as st
 import pytesseract
 from PIL import Image, ImageOps
 import pandas as pd
@@ -40,8 +40,8 @@ LEAGUE_ENDPOINTS = [
     "https://espn.com",
     "https://espn.com",
     "https://espn.com",
-    "https://espn.com",
 ]
+
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
