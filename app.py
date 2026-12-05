@@ -308,7 +308,7 @@ if uploaded_files:
                     model_home = (hb_home_prob * w_odds) + (h_form * w_form)
                     model_away = (hb_away_prob * w_odds) + (a_form * w_form)
                     h2h_str, h2h_edge = fetch_espn_h2h(
-                        info.get("League Code"), info.get("Event ID"), info.get("Home ID")
+                    info.get("League Code"), info.get("Event ID"), info.get("Home ID")
                     )
                 else:
                     form_str = "No live match"
