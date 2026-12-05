@@ -11,15 +11,13 @@ st.set_page_config(page_title="Punters Challenge Predictor", layout="centered")
 st.title("⚽ Punters Challenge Predictor")
 st.write("Upload screenshots, tweak misread teams/odds, and spot Banker picks.")
 
-# --- MODEL SETTINGS ---
 with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
     odds_weight = st.slider(
         "Hollywoodbets Odds Weight (%)",
         min_value=0,
         max_value=100,
         value=65,
-        step=5,
-        help="Remaining percentage automatically goes to ESPN season form."
+        step=5
     )
     form_weight = 100 - odds_weight
     st.caption(f"Current Split: **{odds_weight}% Market Odds** / **{form_weight}% Season Form**")
@@ -29,17 +27,14 @@ with st.expander("⚙️ Model Weight & Goal Settings", expanded=False):
         min_value=0.7,
         max_value=1.4,
         value=1.0,
-        step=0.05,
-        help="Increase for high-scoring weekends; decrease for tight games."
+        step=0.05
     )
 
-# --- LIVE ESPN PUBLIC SCOREBOARD API ENDPOINTS ---
-ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+ESPN_BASE = "https://espn.com"
 LEAGUE_CODES = ["eng.1", "eng.2", "ger.1", "esp.1", "ita.1", "fra.1"]
 
 @st.cache_data(ttl=3600)
 def fetch_espn_data():
-    """Fetches live fixtures and W-D-L records from ESPN."""
     espn_matches = {}
     for code in LEAGUE_CODES:
         url = f"{ESPN_BASE}/{code}/scoreboard"
@@ -122,16 +117,6 @@ def predict_scorelines(home_name, away_name, home_strength, away_strength, g_fac
 
     return pick, confidence, f"{top1[0]}-{top1[1]} ({round(top1[2]*100, 1)}%)", f"{top2[0]}-{top2[1]}", margin
 
-def style_confidence(val):
-    """Applies background and text colors to the Confidence column."""
-    if "Banker" in str(val):
-        return "background-color: #d4edda; color: #155724; font-weight: bold;"
-    elif "Lean" in str(val):
-        return "background-color: #fff3cd; color: #856404; font-weight: bold;"
-    elif "Toss-Up" in str(val):
-        return "background-color: #f8d7da; color: #721c24; font-weight: bold;"
-    return ""
-
 def normalize_odds(odds_str):
     val = float(odds_str.replace(",", "."))
     if val >= 20:
@@ -185,7 +170,6 @@ def extract_matches_from_image(image):
     matches = re.findall(pattern, cleaned, flags=re.IGNORECASE)
     return matches, raw_text
 
-# --- FILE UPLOAD & EDITABLE TABLE ---
 uploaded_files = st.file_uploader(
     "1. Upload Punters Challenge Screenshots",
     type=["png", "jpg", "jpeg"],
@@ -267,4 +251,20 @@ if uploaded_files:
         bankers = sum(1 for c in results_df["Confidence"] if "Banker" in c)
         leans = sum(1 for c in results_df["Confidence"] if "Lean" in c)
         tossups = sum(1 for c in results_df["Confidence"] if "Toss-Up" in c)
+
+        col1, col2, col3 = st.columns(3)
+        col1.metric("🟢 Bankers", bankers)
+        col2.metric("🟡 Leans", leans)
+        col3.metric("🔴 Toss-Ups", tossups)
+
+        st.dataframe(results_df, use_container_width=True)
+
+        csv = results_df.to_csv(index=False).encode('utf-8')
+        st.download_button("Download Picks CSV", csv, "punters_picks.csv", "text/csv")
+    else:
+        st.warning("No matches detected. Check the raw OCR text below to see what was read.")
+
+    with st.expander("🔍 Debug: View Raw OCR Text"):
+        st.text("\n\n".join(all_debug_text))
+
 
